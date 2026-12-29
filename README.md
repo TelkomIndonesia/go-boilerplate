@@ -34,5 +34,6 @@ go get github.com/telkomindonesia/go-boilerplate/pkg
 
 ### Versions with BREAKING CHANGES
 
+- v0.40.0: `pkg/pubsubrt.PubSubRouter` no longer exposes `ListenMessageQueue` or `ListenWorkerChannel`; use `Start` to run the router. `Start` is now single-use and returns `ErrAlreadyStarted` on subsequent calls. A successful `Channel.Close` closes its messages channel, rather than waiting for another write to close it. `pkg/tlswrap.WithTLSConfig` now rejects `nil` and stores a shallow copy of the supplied configuration.
 - v0.30.0 introduces major breaking changes to separate [pkg](./pkg/) as it own go module.
 - v0.20.0 introduces major breaking changes as the package structure is completely rewritten.

@@ -61,6 +61,8 @@ func (s BIDX[T, M]) ForRead(w BIDXReadWrapper) BIDX[T, M] {
 	return s
 }
 
+// BIDXByteArray retains s without copying it. Do not modify s while the
+// returned value is using it.
 func BIDXByteArray[B tinkx.BIDX](f BIDXFunc[B], s []byte) BIDX[[]byte, B] {
 	return BIDX[[]byte, B]{
 		bidxFunc: f,

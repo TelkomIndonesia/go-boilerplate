@@ -34,9 +34,12 @@ func (j ExternalFielder[T]) Main() T {
 	return j.main
 }
 
+// ExternalFields returns an iterator over referenced parts, yielding each key
+// at most once per invocation. Whether the iterator can be restarted or used
+// concurrently depends on the underlying reader.
 func (j ExternalFielder[T]) ExternalFields() iter.Seq2[ExternalField, error] {
-	yielded := map[string]struct{}{}
 	return func(yield func(ExternalField, error) bool) {
+		yielded := map[string]struct{}{}
 		for part, err := range j.partsIter {
 			if err != nil {
 				ok := yield(nil, err)
@@ -89,6 +92,11 @@ type mfReader struct {
 	contentType string
 }
 
+// NewExternalFielderMultipart wraps a multipart stream. Its external field
+// iterator is single-use: after an early stop, a later iteration continues
+// from the stream's current position rather than restarting. The reader and
+// its iterators must not be consumed concurrently. A part's value must be read
+// before advancing to the next part.
 func NewExternalFielderMultipart(r *multipart.Reader, ct string) ExternalFielderReader {
 	return &mfReader{reader: r, contentType: ct}
 }

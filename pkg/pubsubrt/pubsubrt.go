@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"sync/atomic"
 
 	cmap "github.com/orcaman/concurrent-map/v2"
 	"github.com/telkomindonesia/go-boilerplate/pkg/log"
@@ -34,7 +35,8 @@ type PubSubRouter[T any] struct {
 
 	chanmap cmap.ConcurrentMap[string, *[]Channel[T]]
 
-	logger log.Logger
+	logger  log.Logger
+	started atomic.Bool
 }
 
 type OptFunc[T any] func(*PubSubRouter[T]) error
@@ -69,19 +71,43 @@ func New[T any](
 	return p, nil
 }
 
+// ErrAlreadyStarted indicates that Start has already been called on the router.
+var ErrAlreadyStarted = errors.New("pubsub router already started")
+
+// Start runs the router. A router can only be started once, even after it stops.
 func (p *PubSubRouter[T]) Start(ctx context.Context) (err error) {
+	if !p.started.CompareAndSwap(false, true) {
+		return ErrAlreadyStarted
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	errs := make(chan error, 4)
-	go func() { errs <- p.pubsub.Start(ctx) }()
-	go func() { errs <- p.keyval.Start(ctx) }()
-	go func() { errs <- p.ListenWorkerChannel(ctx) }()
-	go func() { errs <- p.ListenMessageQueue(ctx) }()
+	run := func(name string, fn func(context.Context) error) {
+		go func() {
+			if err := fn(ctx); err != nil {
+				errs <- fmt.Errorf("%s: %w", name, err)
+				return
+			}
+			errs <- nil
+		}()
+	}
+	run("pubsub", p.pubsub.Start)
+	run("keyval", p.keyval.Start)
+	run("worker channel", p.listenWorkerChannel)
+	run("message queue", p.listenMessageQueue)
 	for range cap(errs) {
-		err = errors.Join(err, <-errs)
+		componentErr := <-errs
+		if componentErr != nil {
+			cancel()
+			err = errors.Join(err, componentErr)
+		}
 	}
 	return
 }
 
-func (p *PubSubRouter[T]) ListenMessageQueue(ctx context.Context) error {
+func (p *PubSubRouter[T]) listenMessageQueue(ctx context.Context) error {
 	chanMessage, err := p.pubsub.MessageQueue(ctx)
 	if err != nil {
 		return err
@@ -138,7 +164,7 @@ func (p *PubSubRouter[T]) ListenMessageQueue(ctx context.Context) error {
 	return nil
 }
 
-func (p *PubSubRouter[T]) ListenWorkerChannel(ctx context.Context) error {
+func (p *PubSubRouter[T]) listenWorkerChannel(ctx context.Context) error {
 	chanJob, err := p.pubsub.WorkerChannel(ctx)
 	if err != nil {
 		return err
@@ -228,7 +254,7 @@ func (p *PubSubRouter[T]) doneRouting(ctx context.Context, channel Channel[T]) (
 
 		err = p.keyval.Remove(ctx, channel.id, p.workerID)
 		if err != nil {
-			err = fmt.Errorf("failed to unregister to key value service")
+			err = fmt.Errorf("failed to unregister from key value service: %w", err)
 			*valueInMap = old
 			return false
 		}

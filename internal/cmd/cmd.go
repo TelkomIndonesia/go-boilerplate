@@ -118,15 +118,16 @@ func (c *CMD) initKafka() (err error) {
 		return
 	}
 
+	if c.KafkaTopicOutbox == "" {
+		return fmt.Errorf("invalid kafka outbox topic: %s", c.KafkaTopicOutbox)
+	}
+
 	c.k, err = kafka.New(
 		kafka.WithBrokers(c.KafkaBrokers),
+		kafka.WithTopic(c.KafkaTopicOutbox),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to instantiate kafka: %w", err)
-	}
-
-	if c.k != nil && c.KafkaTopicOutbox == "" {
-		return fmt.Errorf("invalid kafka outboox topic: %s", c.KafkaTopicOutbox)
 	}
 
 	c.closers = append(c.closers, c.k.Close)

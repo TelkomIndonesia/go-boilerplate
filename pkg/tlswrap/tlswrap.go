@@ -17,9 +17,16 @@ import (
 
 type OptFunc func(*TLSWrap) error
 
+// WithTLSConfig supplies the base TLS configuration. TLSWrap stores a shallow
+// clone, so changes to cfg itself after this option is applied do not affect
+// TLSWrap. Mutable values referenced by cfg remain shared and must not be
+// mutated unsafely while TLSWrap uses them. cfg must not be nil.
 func WithTLSConfig(cfg *tls.Config) OptFunc {
 	return func(c *TLSWrap) (err error) {
-		c.cfg = cfg
+		if cfg == nil {
+			return errors.New("TLS config must not be nil")
+		}
+		c.cfg = cfg.Clone()
 		return
 	}
 }
@@ -69,6 +76,12 @@ func WithRootCA(path string) OptFunc {
 	}
 }
 
+// WithConfigReloadListener registers a callback for updated TLS configurations.
+// The configurations and their referenced mutable values must be treated as
+// read-only, including after the callback returns; they may be used by TLS
+// connections. Either configuration may be nil before it has been initialized.
+// The callback runs synchronously under the reload lock and must not block or
+// reenter reload operations.
 func WithConfigReloadListener(f func(s, c *tls.Config)) OptFunc {
 	return func(w *TLSWrap) (err error) {
 		w.listenerFunc = f
@@ -242,7 +255,9 @@ func (tw *TLSWrap) loadRootCA() (err error) {
 
 func (tw *TLSWrap) createClientConfig() *tls.Config {
 	cfg := tw.cfg.Clone()
-	cfg.RootCAs = tw.rootCA.Clone()
+	if tw.rootCA != nil {
+		cfg.RootCAs = tw.rootCA.Clone()
+	}
 
 	cert := tw.cert.Load()
 	if cert == nil {
@@ -263,7 +278,9 @@ func (tw *TLSWrap) createServerConfig() *tls.Config {
 		return cfg
 	}
 
-	cfg.ClientCAs = tw.clientCa.Clone()
+	if tw.clientCa != nil {
+		cfg.ClientCAs = tw.clientCa.Clone()
+	}
 	cfg.GetCertificate = func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return cert, nil
 	}

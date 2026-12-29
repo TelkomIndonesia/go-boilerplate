@@ -34,37 +34,37 @@ func (l *logger) Enabled(context.Context, log.Level) bool {
 
 func (l *logger) Debug(ctx context.Context, message string, attrs ...log.Attr) {
 	l.t.Helper()
-	l.log(l.l.Debug, l.t.Context(), message, attrs...)
+	l.log(func(logger log.Logger) func(context.Context, string, ...log.Attr) { return logger.Debug }, l.t.Context(), message, attrs...)
 }
 
 func (l *logger) Info(ctx context.Context, message string, attrs ...log.Attr) {
 	l.t.Helper()
-	l.log(l.l.Info, l.t.Context(), message, attrs...)
+	l.log(func(logger log.Logger) func(context.Context, string, ...log.Attr) { return logger.Info }, l.t.Context(), message, attrs...)
 }
 
 func (l *logger) Warn(ctx context.Context, message string, attrs ...log.Attr) {
 	l.t.Helper()
-	l.log(l.l.Warn, l.t.Context(), message, attrs...)
+	l.log(func(logger log.Logger) func(context.Context, string, ...log.Attr) { return logger.Warn }, l.t.Context(), message, attrs...)
 }
 
 func (l *logger) Error(ctx context.Context, message string, attrs ...log.Attr) {
 	l.t.Helper()
-	l.log(l.l.Error, l.t.Context(), message, attrs...)
+	l.log(func(logger log.Logger) func(context.Context, string, ...log.Attr) { return logger.Error }, l.t.Context(), message, attrs...)
 }
 
 func (l *logger) Fatal(ctx context.Context, message string, attrs ...log.Attr) {
 	l.t.Helper()
-	l.log(l.l.Error, l.t.Context(), message, attrs...)
+	l.log(func(logger log.Logger) func(context.Context, string, ...log.Attr) { return logger.Error }, l.t.Context(), message, attrs...)
 	l.t.FailNow()
 }
 
-func (l *logger) log(fn func(context.Context, string, ...log.Attr), ctx context.Context, message string, attrs ...log.Attr) {
+func (l *logger) log(selectMethod func(log.Logger) func(context.Context, string, ...log.Attr), ctx context.Context, message string, attrs ...log.Attr) {
 	l.t.Helper()
 
 	l.mux.Lock()
 	defer l.mux.Unlock()
 
-	fn(ctx, message, attrs...)
+	selectMethod(l.l)(ctx, message, attrs...)
 	s := l.b.String()
 	if s != "" {
 		l.t.Log(strings.TrimSpace(s))
@@ -96,6 +96,8 @@ func (l *logger) WithAttrs(attrs ...log.Attr) log.Logger {
 
 func (l *logger) WithTrace() log.Logger {
 	l.t.Helper()
+	l.mux.Lock()
+	defer l.mux.Unlock()
 	l.l = l.l.WithTrace()
 	return l
 }

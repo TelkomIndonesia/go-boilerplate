@@ -116,18 +116,24 @@ func (m *DerivableKeyset[T]) GetPrimitiveAndHandle(deriveKey []byte) (p T, h *ke
 	return
 }
 
+// GetPrimitiveFunc returns a function that retains deriveKey without copying it.
+// The caller must not modify deriveKey while the returned function reads it.
 func (m *DerivableKeyset[T]) GetPrimitiveFunc(deriveKey []byte) func() (T, error) {
 	return func() (T, error) {
 		return m.GetPrimitive(deriveKey)
 	}
 }
 
+// GetHandleFunc returns a function that retains deriveKey without copying it.
+// The caller must not modify deriveKey while the returned function reads it.
 func (m *DerivableKeyset[T]) GetHandleFunc(deriveKey []byte) func() (*keyset.Handle, error) {
 	return func() (*keyset.Handle, error) {
 		return m.GetHandle(deriveKey)
 	}
 }
 
+// GetPrimitiveAndHandleFunc returns a function that retains deriveKey without
+// copying it. The caller must not modify deriveKey while the function reads it.
 func (m *DerivableKeyset[T]) GetPrimitiveAndHandleFunc(deriveKey []byte) func() (T, *keyset.Handle, error) {
 	return func() (t T, h *keyset.Handle, err error) {
 		return m.GetPrimitiveAndHandle(deriveKey)

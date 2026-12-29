@@ -31,7 +31,7 @@ func TestAsLogStruct(t *testing.T) {
 	out := map[string]interface{}{
 		"A": in.A.AsLog(),
 		"S": []interface{}{},
-		"M": map[interface{}]interface{}{},
+		"M": map[string]interface{}{},
 		"C": map[string]interface{}{
 			"A": in.C.A.AsLog(),
 		},
@@ -40,7 +40,7 @@ func TestAsLogStruct(t *testing.T) {
 		out["S"] = append(out["S"].([]interface{}), v.AsLog())
 	}
 	for k, v := range in.M {
-		out["M"].(map[interface{}]interface{})[k] = v.AsLog()
+		out["M"].(map[string]interface{})[k] = v.AsLog()
 	}
 
 	assert.Equal(t, out, AsLog(in))

@@ -20,7 +20,7 @@ type loggerExt struct {
 }
 
 func (l loggerExt) Enabled(ctx context.Context, lvl Level) bool {
-	return l.Enabled(ctx, lvl)
+	return l.l.Enabled(ctx, lvl)
 }
 
 func WithLoggerExt(l LoggerBase) Logger {
@@ -63,7 +63,9 @@ func (l loggerExt) Fatal(ctx context.Context, message string, attrs ...Attr) {
 
 func (l loggerExt) invoke(fn func(context.Context, string, ...Attr), ctx context.Context, message string, attrs ...Attr) {
 	if len(l.attrs) > 0 {
-		attrs = append(l.attrs, attrs...)
+		combined := make([]Attr, 0, len(l.attrs)+len(attrs))
+		combined = append(combined, l.attrs...)
+		attrs = append(combined, attrs...)
 	}
 
 	l.addToSpan(ctx, attrs...)

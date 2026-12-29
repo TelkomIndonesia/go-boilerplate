@@ -21,16 +21,19 @@ type TestSuiteNormal struct {
 	KVFactory     func() pubsubrt.KeyValSvc
 	PubSubFactory func(workerID string) pubsubrt.PubSubSvc[string]
 
+	// PublishToMessageQueue must return promptly, including during shutdown. Its
+	// signature has no context or error result, so the suite cannot interrupt a
+	// blocked call or report an error returned by the underlying publisher.
 	PublishToMessageQueue func(msg pubsubrt.Message[string])
 
 	Logger log.Logger
 }
 
 func (ts *TestSuiteNormal) Run(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	logger := logtest.NewLogger(t)
 
-	// prepare data
 	tid := uuid.NewString()
 	workerGroupNum, workerGroupReplica, workerChannelNum, workerChannelRequests, channelMsgNum := 10, 7, 8, 5, 50
 	channels := map[string][]string{}
@@ -38,57 +41,101 @@ func (ts *TestSuiteNormal) Run(t *testing.T) {
 	for i := range workerGroupNum * workerChannelNum {
 		id := channelIDFunc(i)
 		for j := range channelMsgNum {
-			result := fmt.Sprintf("result-%s-%d-%d", tid, i, j)
-			channels[id] = append(channels[id], result)
+			channels[id] = append(channels[id], fmt.Sprintf("result-%s-%d-%d", tid, i, j))
 		}
 	}
 
-	// start pubsub receiver
-	var wgStart, wgFinish sync.WaitGroup
-	wgStart.Add(workerGroupNum * workerGroupReplica * workerChannelNum * workerChannelRequests)
-	wgFinish.Add(workerGroupNum * workerGroupReplica * workerChannelNum * workerChannelRequests)
+	count := workerGroupNum * workerGroupReplica * workerChannelNum * workerChannelRequests
+	var starts, receivers, routers sync.WaitGroup
+	errs := make(chan error, count+workerGroupNum*workerGroupReplica)
 	for i := range workerGroupNum {
 		for j := range workerGroupReplica {
-			worker := newWorker(t, *ts, fmt.Sprintf("worker-%d-%d", i, j), logger)
+			workerID := fmt.Sprintf("worker-%d-%d", i, j)
+			psrt, err := pubsubrt.New(workerID, ts.KVFactory, ts.PubSubFactory, pubsubrt.WithLogger[string](logger))
+			if err != nil {
+				// New currently cannot fail with these options, but already started
+				// routers must still be stopped and joined before reporting failure.
+				cancel()
+				receivers.Wait()
+				routers.Wait()
+				require.NoError(t, err)
+			}
+			w := worker{workerID: workerID, psrt: psrt, logger: logger}
+			routers.Add(1)
+			go func() {
+				defer routers.Done()
+				if err := psrt.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+					errs <- fmt.Errorf("worker %s router: %w", workerID, err)
+					cancel()
+				}
+			}()
 			for k := range workerChannelNum {
-				channelID := channelIDFunc(i + (workerGroupNum * k))
+				channelID := channelIDFunc(i + workerGroupNum*k)
 				for range workerChannelRequests {
+					starts.Add(1)
+					receivers.Add(1)
 					go func() {
-						defer wgFinish.Done()
-						worker.handle(t, ctx, channelID, channelMsgNum, &wgStart, channels)
+						defer receivers.Done()
+						if err := w.handle(ctx, channelID, channelMsgNum, &starts, channels); err != nil {
+							errs <- err
+							cancel()
+						}
 					}()
 				}
 			}
 		}
 	}
-	wgStart.Wait()
+	starts.Wait()
 
-	// simulate publish channel's messages
 	var acks, nacks atomic.Int32
-	for id, channel := range channels {
-		channelID := id
+	var publishers sync.WaitGroup
+	var publishMu sync.Mutex
+	stopping := false
+	publish := func(msg pubsubrt.Message[string]) {
+		publishMu.Lock()
+		defer publishMu.Unlock()
+		if stopping || ctx.Err() != nil {
+			return
+		}
+		publishers.Add(1)
 		go func() {
+			defer publishers.Done()
+			ts.PublishToMessageQueue(msg)
+		}()
+	}
+	for id, channel := range channels {
+		publishMu.Lock()
+		publishers.Add(1)
+		publishMu.Unlock()
+		go func() {
+			defer publishers.Done()
 			for _, content := range channel {
-				logger.Debug(t.Context(), "publish", log.String("channel-id", channelID), log.String("content", content))
-				msg := pubsubrt.Message[string]{
-					ChannelID: channelID,
-					Content:   content,
-					ACK:       func() { acks.Add(1) },
+				if ctx.Err() != nil {
+					return
 				}
+				msg := pubsubrt.Message[string]{ChannelID: id, Content: content, ACK: func() { acks.Add(1) }}
 				msg.NACK = func(pubsubrt.NACKReason) {
 					nacks.Add(1)
-					go func() { ts.PublishToMessageQueue(msg) }()
+					publish(msg)
 				}
 				ts.PublishToMessageQueue(msg)
 			}
 		}()
 	}
-	time.AfterFunc(10*time.Second, cancel)
-	wgFinish.Wait()
-
+	receivers.Wait()
+	cancel()
+	publishMu.Lock()
+	stopping = true
+	publishMu.Unlock()
+	routers.Wait()
+	publishers.Wait()
+	close(errs)
+	for err := range errs {
+		assert.NoError(t, err)
+	}
 	assert.Equal(t, int32(len(channels)*channelMsgNum), acks.Load())
 	if a := nacks.Load(); a > 0 {
-		logger.Warn(t.Context(), "non zero nacks", log.Int("message-queue", int(a)))
+		logger.Warn(context.Background(), "non zero nacks", log.Int("message-queue", int(a)))
 	}
 }
 
@@ -98,48 +145,60 @@ type worker struct {
 	logger   log.Logger
 }
 
-func newWorker(t *testing.T, ts TestSuiteNormal, workerID string, logger log.Logger) worker {
-	psrt, err := pubsubrt.New(workerID, ts.KVFactory, ts.PubSubFactory, pubsubrt.WithLogger[string](logger))
-	require.NoError(t, err)
-
-	ch := make(chan struct{})
-	go func() {
-		close(ch)
-		err := psrt.Start(t.Context())
-		if err != nil && !errors.Is(err, context.Canceled) {
-			assert.NoError(t, err)
+func (w worker) handle(ctx context.Context, channelID string, channelMessageNum int, starts *sync.WaitGroup, channels map[string][]string) (result error) {
+	// Always release the startup barrier, including on subscription failure.
+	started := false
+	defer func() {
+		if !started {
+			starts.Done()
 		}
 	}()
-	<-ch
-
-	return worker{psrt: psrt, workerID: workerID, logger: logger}
-}
-
-func (w worker) handle(t *testing.T, ctx context.Context, channelID string, channelMessageNum int, wg *sync.WaitGroup, channels map[string][]string) {
 	resultsChan, err := w.psrt.Subscribe(ctx, channelID, channelMessageNum)
-	require.NoError(t, err)
-	defer func() { resultsChan.Close(ctx) }()
-	<-time.After(time.Second)
-	wg.Done()
+	if err != nil {
+		return fmt.Errorf("worker %s channel %s subscribe: %w", w.workerID, channelID, err)
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := resultsChan.Close(cleanupCtx); err != nil {
+			result = errors.Join(result, fmt.Errorf("worker %s channel %s close: %w", w.workerID, channelID, err))
+		}
+	}()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	starts.Done()
+	started = true
 
 	expected := channels[channelID]
-	actual := []string{}
+	actual := make([]string, 0, len(expected))
 	for len(actual) < len(expected) {
-		var message pubsubrt.Message[string]
-		var ok bool
-
 		select {
 		case <-ctx.Done():
-		case message, ok = <-resultsChan.Messages():
+			return fmt.Errorf("worker %s channel %s: %w", w.workerID, channelID, ctx.Err())
+		case message, ok := <-resultsChan.Messages():
+			if !ok {
+				return fmt.Errorf("worker %s channel %s closed early", w.workerID, channelID)
+			}
+			actual = append(actual, message.Content)
+			message.ACK()
 		}
-
-		if !ok {
-			break
-		}
-		actual = append(actual, message.Content)
-		message.ACK()
 	}
-
-	assert.ElementsMatchf(t, expected, actual, "worker-id=%s channel-id=%s", w.workerID, channelID)
+	if !assert.ObjectsAreEqualValues(multiset(expected), multiset(actual)) {
+		return fmt.Errorf("worker %s channel %s: received messages do not match", w.workerID, channelID)
+	}
 	w.logger.Debug(ctx, "receiver done", log.String("worker-id", w.workerID), log.String("channel-id", channelID))
+	return nil
+}
+
+func multiset(values []string) map[string]int {
+	counts := make(map[string]int, len(values))
+	for _, value := range values {
+		counts[value]++
+	}
+	return counts
 }

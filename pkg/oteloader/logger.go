@@ -32,14 +32,14 @@ func (o logger) Error(err error, msg string, keysAndValues ...any) {
 	if o.l == nil {
 		return
 	}
-	o.l.Error(context.Background(), msg, log.Error("error", err), log.String("name", o.name), log.String("name", o.name), log.Any("fields", append(o.fields, keysAndValues...)))
+	o.l.Error(context.Background(), msg, log.Error("error", err), log.String("name", o.name), log.String("name", o.name), log.Any("fields", o.fieldsForLog(keysAndValues)))
 }
 
 func (o logger) Info(level int, msg string, keysAndValues ...any) {
 	if o.l == nil {
 		return
 	}
-	o.l.Info(context.Background(), msg, log.String("name", o.name), log.Any("fields", append(o.fields, keysAndValues...)))
+	o.l.Info(context.Background(), msg, log.String("name", o.name), log.Any("fields", o.fieldsForLog(keysAndValues)))
 }
 
 func (o logger) Init(info logr.RuntimeInfo) {}
@@ -52,10 +52,24 @@ func (o logger) WithName(name string) logr.LogSink {
 	}
 }
 
+func (o logger) fieldsForLog(extra []any) []any {
+	if len(o.fields) == 0 {
+		return extra
+	}
+	return appendFields(o.fields, extra)
+}
+
+// appendFields keeps logger fields immutable across derived loggers and calls.
+func appendFields(fields, extra []any) []any {
+	combined := make([]any, 0, len(fields)+len(extra))
+	combined = append(combined, fields...)
+	return append(combined, extra...)
+}
+
 func (o logger) WithValues(keysAndValues ...any) logr.LogSink {
 	return logger{
 		l:      o.l,
-		fields: append(o.fields, keysAndValues...),
+		fields: appendFields(o.fields, keysAndValues),
 		name:   o.name,
 	}
 }

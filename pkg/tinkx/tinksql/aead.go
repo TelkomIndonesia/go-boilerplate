@@ -19,6 +19,11 @@ var _ AEADFunc[tinkx.PrimitiveAEAD] = (*tinkx.DerivableKeyset[tinkx.PrimitiveAEA
 
 type AEADFunc[A tink.AEAD] func() (A, error)
 
+// AEAD is a mutable SQL scanner. Concurrent access involving Scan requires
+// external synchronization. PlainP exposes a pointer to the stored value;
+// callers must also synchronize access through that pointer. Constructors
+// retain associated-data slices and may retain references within input values;
+// callers must not mutate them while they are being used.
 type AEAD[T any, A tink.AEAD] struct {
 	aeadFunc AEADFunc[A]
 	vtob     func([]byte) (T, error)
@@ -77,6 +82,8 @@ func (s *AEAD[T, A]) PlainP() *T {
 	return &s.v
 }
 
+// AEADByteArray retains b and ad without copying them. Do not modify either
+// slice while the returned value is using it.
 func AEADByteArray[A tink.AEAD](aead AEADFunc[A], b []byte, ad []byte) AEAD[[]byte, A] {
 	return AEAD[[]byte, A]{
 		aeadFunc: aead,

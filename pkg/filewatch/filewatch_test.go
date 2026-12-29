@@ -25,13 +25,16 @@ func TestFileContentWatcherSymlink(t *testing.T) {
 	require.NoError(t, os.Symlink(fnameS1, fnameS2), "should create second symlink")
 	defer os.Remove(fnameS2)
 
-	count := 0
+	notified := make(chan struct{}, 1)
 	fw, err := New(fnameS2, func(name string, err error) {
 		if err != nil {
 			t.Log(err)
 			return
 		}
-		count += 1
+		select {
+		case notified <- struct{}{}:
+		default:
+		}
 	})
 	require.NoError(t, err, "should create file watcher")
 	defer fw.Close(context.Background())
@@ -45,8 +48,11 @@ func TestFileContentWatcherSymlink(t *testing.T) {
 	require.NoError(t, os.Symlink(fnameNew, fnameS1), "should create new symlink")
 	require.NoError(t, os.Remove(fname), "should delete old file")
 
-	<-time.After(3 * time.Second)
-	assert.Greater(t, count, 0, "should invoke callback")
+	select {
+	case <-notified:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for callback")
+	}
 }
 
 func TestFileContentWatcherWrite(t *testing.T) {
@@ -55,14 +61,16 @@ func TestFileContentWatcherWrite(t *testing.T) {
 	require.NoError(t, err, "should create temporary file")
 	defer os.Remove(fname)
 
-	count := 0
+	notified := make(chan string, 1)
 	fw, err := New(fname, func(name string, err error) {
 		if err != nil {
 			t.Log(err)
 			return
 		}
-		assert.Equal(t, fname, name, "should return changed file name")
-		count += 1
+		select {
+		case notified <- name:
+		default:
+		}
 	})
 	require.NoError(t, err, "should create file watcher")
 	defer fw.Close(context.Background())
@@ -71,6 +79,10 @@ func TestFileContentWatcherWrite(t *testing.T) {
 	err = os.WriteFile(fname, []byte("hellow world 2"), 0644)
 	require.NoError(t, err, "should update temporary file")
 
-	<-time.After(time.Second)
-	assert.Greater(t, count, 0, "should invoke callback")
+	select {
+	case name := <-notified:
+		assert.Equal(t, fname, name, "should return changed file name")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for callback")
+	}
 }

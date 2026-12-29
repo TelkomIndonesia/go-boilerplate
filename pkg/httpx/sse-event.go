@@ -18,26 +18,36 @@ type SSEEvent struct {
 
 var newline = []byte{'\n'}
 
+// NewSSEEvent retains data without copying it. The caller must not modify data
+// while the event is being written. Writes consume the data reader.
 func NewSSEEvent(id string, event string, data []byte) SSEEvent {
 	return NewSSEEventIOReader(id, event, bytes.NewReader(data))
 }
 
+// NewSSEEventIOReader creates an event whose data is consumed from data.
+// Writes do not rewind the reader. The event and its copies, including those
+// made with WithRetry, share the reader and must not be written concurrently.
 func NewSSEEventIOReader(id string, event string, data io.Reader) SSEEvent {
 	return SSEEvent{
 		id:    id,
 		event: event,
-		dataWriter: func(w io.Writer) (n int, err error) {
-			n64, err := io.Copy(w, data)
-			if err != nil {
-				return int(n64), err
-			}
-
-			n, err = w.Write(newline)
-			return int(n64) + n, err
+		dataWriter: func(w io.Writer) (int, error) {
+			return writeSSEData(w, data)
 		},
 	}
 }
 
+func writeSSEData(w io.Writer, data io.Reader) (int, error) {
+	n, err := io.Copy(w, data)
+	if err != nil {
+		return int(n), err
+	}
+	written, err := w.Write(newline)
+	return int(n) + written, err
+}
+
+// NewSSEEventJSON creates an event that encodes data on each write. The caller
+// must ensure data can be safely accessed while it is being encoded.
 func NewSSEEventJSON(id string, event string, data any) SSEEvent {
 	return SSEEvent{
 		id:    id,
